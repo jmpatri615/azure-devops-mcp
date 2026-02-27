@@ -10,6 +10,7 @@ import { StageUpdateType } from "azure-devops-node-api/interfaces/BuildInterface
 import { ConfigurationType, RepositoryType } from "azure-devops-node-api/interfaces/PipelinesInterfaces.js";
 import { mkdirSync, createWriteStream } from "fs";
 import { join, resolve } from "path";
+import { SessionContext } from "../shared/session-context.js";
 
 const PIPELINE_TOOLS = {
   pipelines_get_builds: "pipelines_get_builds",
@@ -28,7 +29,7 @@ const PIPELINE_TOOLS = {
   pipelines_download_artifact: "pipelines_download_artifact",
 };
 
-function configurePipelineTools(server: McpServer, tokenProvider: () => Promise<string>, connectionProvider: () => Promise<WebApi>, userAgentProvider: () => string) {
+function configurePipelineTools(server: McpServer, tokenProvider: () => Promise<string>, connectionProvider: () => Promise<WebApi>, userAgentProvider: () => string, sessionContext?: SessionContext) {
   server.tool(
     PIPELINE_TOOLS.pipelines_get_build_definitions,
     "Retrieves a list of build definitions for a given project.",
@@ -458,6 +459,18 @@ function configurePipelineTools(server: McpServer, tokenProvider: () => Promise<
       buildId: z.number().describe("ID of the build to get the status for"),
     },
     async ({ project, buildId }) => {
+      // Guard rail: validate build ID against session context
+      if (sessionContext?.hasContext()) {
+        const ctx = sessionContext.get();
+        if (ctx.buildId !== undefined && ctx.buildId !== buildId) {
+          const warning = `Build ID ${buildId} does not match session context build ID ${ctx.buildId}.`;
+          const validation = { isConsistent: sessionContext.getMode() !== "strict", warning };
+          if (!validation.isConsistent) {
+            return sessionContext.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, validation);
+          }
+        }
+      }
+
       const connection = await connectionProvider();
       const buildApi = await connection.getBuildApi();
       const build = await buildApi.getBuildReport(project, buildId);

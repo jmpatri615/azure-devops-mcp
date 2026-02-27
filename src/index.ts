@@ -12,11 +12,12 @@ import { hideBin } from "yargs/helpers";
 import { createAuthenticator } from "./auth.js";
 import { logger } from "./logger.js";
 import { getOrgTenant } from "./org-tenants.js";
-//import { configurePrompts } from "./prompts.js";
+import { configurePrompts } from "./prompts.js";
 import { configureAllTools } from "./tools.js";
 import { UserAgentComposer } from "./useragent.js";
 import { packageVersion } from "./version.js";
 import { DomainsManager } from "./shared/domains.js";
+import type { GuardRailMode } from "./shared/session-context.js";
 
 function isGitHubCodespaceEnv(): boolean {
   return process.env.CODESPACES === "true" && !!process.env.CODESPACE_NAME;
@@ -55,6 +56,13 @@ const argv = yargs(hideBin(process.argv))
     describe: "Azure tenant ID (optional, applied when using 'interactive' and 'azcli' type of authentication)",
     type: "string",
   })
+  .option("guard-rails", {
+    alias: "g",
+    describe: "Guard rail mode: 'off' (disabled), 'warn' (default, soft warnings), 'strict' (block mismatched operations)",
+    type: "string",
+    choices: ["off", "warn", "strict"],
+    default: "warn",
+  })
   .help()
   .parseSync();
 
@@ -63,6 +71,7 @@ const orgUrl = "https://dev.azure.com/" + orgName;
 
 const domainsManager = new DomainsManager(argv.domains);
 export const enabledDomains = domainsManager.getEnabledDomains();
+const guardRailMode = (argv["guard-rails"] ?? argv.guardRails ?? "warn") as GuardRailMode;
 
 function getAzureDevOpsClient(getAzureDevOpsToken: () => Promise<string>, userAgentComposer: UserAgentComposer): () => Promise<WebApi> {
   return async () => {
@@ -85,6 +94,7 @@ async function main() {
     tenant: argv.tenant,
     domains: argv.domains,
     enabledDomains: Array.from(enabledDomains),
+    guardRailMode,
     version: packageVersion,
     isCodespace: isGitHubCodespaceEnv(),
   });
@@ -106,10 +116,9 @@ async function main() {
   const tenantId = (await getOrgTenant(orgName)) ?? argv.tenant;
   const authenticator = createAuthenticator(argv.authentication, tenantId);
 
-  // removing prompts untill further notice
-  // configurePrompts(server);
+  configurePrompts(server);
 
-  configureAllTools(server, authenticator, getAzureDevOpsClient(authenticator, userAgentComposer), () => userAgentComposer.userAgent, enabledDomains);
+  configureAllTools(server, authenticator, getAzureDevOpsClient(authenticator, userAgentComposer), () => userAgentComposer.userAgent, enabledDomains, guardRailMode);
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

@@ -27,6 +27,7 @@ import { getCurrentUserDetails, getUserIdFromEmail } from "./auth.js";
 import { GitRepository } from "azure-devops-node-api/interfaces/TfvcInterfaces.js";
 import { WebApiTagDefinition } from "azure-devops-node-api/interfaces/CoreInterfaces.js";
 import { getEnumKeys } from "../utils.js";
+import { SessionContext } from "../shared/session-context.js";
 
 const REPO_TOOLS = {
   list_repos_by_project: "repo_list_repos_by_project",
@@ -155,7 +156,7 @@ function buildVersionDescriptor(version?: string, versionType?: string): GitVers
   };
 }
 
-function configureRepoTools(server: McpServer, tokenProvider: () => Promise<string>, connectionProvider: () => Promise<WebApi>, userAgentProvider: () => string) {
+function configureRepoTools(server: McpServer, tokenProvider: () => Promise<string>, connectionProvider: () => Promise<WebApi>, userAgentProvider: () => string, sessionContext?: SessionContext) {
   server.tool(
     REPO_TOOLS.create_pull_request,
     "Create a new pull request.",
@@ -342,6 +343,12 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
     },
     async ({ repositoryId, pullRequestId, title, description, isDraft, targetRefName, status, autoComplete, mergeStrategy, deleteSourceBranch, transitionWorkItems, bypassReason, labels }) => {
       try {
+        // Guard rail: validate PR ID against session context
+        const prValidation = sessionContext?.hasContext() ? sessionContext.validatePullRequest(pullRequestId) : undefined;
+        if (prValidation && !prValidation.isConsistent) {
+          return sessionContext!.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, prValidation);
+        }
+
         const connection = await connectionProvider();
         const gitApi = await connection.getGitApi();
 
@@ -414,9 +421,13 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
 
         const trimmedUpdatedPullRequest = trimPullRequest(updatedPullRequest, true);
 
-        return {
-          content: [{ type: "text", text: JSON.stringify(trimmedUpdatedPullRequest, null, 2) }],
+        const response = {
+          content: [{ type: "text" as const, text: JSON.stringify(trimmedUpdatedPullRequest, null, 2) }],
         };
+        if (prValidation?.warning && sessionContext) {
+          return sessionContext.wrapResponse(response, prValidation);
+        }
+        return response;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 
@@ -700,6 +711,12 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
     },
     async ({ repositoryId, pullRequestId, project, iteration, baseIteration, top, skip, fullResponse, status, authorEmail, authorDisplayName }) => {
       try {
+        // Guard rail: validate PR ID against session context
+        const prValidation = sessionContext?.hasContext() ? sessionContext.validatePullRequest(pullRequestId) : undefined;
+        if (prValidation && !prValidation.isConsistent) {
+          return sessionContext!.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, prValidation);
+        }
+
         const connection = await connectionProvider();
         const gitApi = await connection.getGitApi();
 
@@ -729,18 +746,22 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
 
         const paginatedThreads = filteredThreads?.sort((a, b) => (a.id ?? 0) - (b.id ?? 0)).slice(skip, skip + top);
 
+        let response;
         if (fullResponse) {
-          return {
-            content: [{ type: "text", text: JSON.stringify(paginatedThreads, null, 2) }],
+          response = {
+            content: [{ type: "text" as const, text: JSON.stringify(paginatedThreads, null, 2) }],
+          };
+        } else {
+          const trimmedThreads = paginatedThreads?.map((thread) => trimPullRequestThread(thread));
+          response = {
+            content: [{ type: "text" as const, text: JSON.stringify(trimmedThreads, null, 2) }],
           };
         }
 
-        // Return trimmed thread data focusing on essential information
-        const trimmedThreads = paginatedThreads?.map((thread) => trimPullRequestThread(thread));
-
-        return {
-          content: [{ type: "text", text: JSON.stringify(trimmedThreads, null, 2) }],
-        };
+        if (prValidation?.warning && sessionContext) {
+          return sessionContext.wrapResponse(response, prValidation);
+        }
+        return response;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 
@@ -807,15 +828,25 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
     },
     async ({ repositoryId, top, filterContains }) => {
       try {
+        // Guard rail: validate repository against session context
+        const repoValidation = sessionContext?.hasContext() ? sessionContext.validateRepository(repositoryId) : undefined;
+        if (repoValidation && !repoValidation.isConsistent) {
+          return sessionContext!.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, repoValidation);
+        }
+
         const connection = await connectionProvider();
         const gitApi = await connection.getGitApi();
         const branches = await gitApi.getRefs(repositoryId, undefined, "heads/", undefined, undefined, undefined, undefined, undefined, filterContains);
 
         const filteredBranches = branchesFilterOutIrrelevantProperties(branches, top);
 
-        return {
-          content: [{ type: "text", text: JSON.stringify(filteredBranches, null, 2) }],
+        const response = {
+          content: [{ type: "text" as const, text: JSON.stringify(filteredBranches, null, 2) }],
         };
+        if (repoValidation?.warning && sessionContext) {
+          return sessionContext.wrapResponse(response, repoValidation);
+        }
+        return response;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 
@@ -942,10 +973,17 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
     },
     async ({ repositoryId, pullRequestId, includeWorkItemRefs, includeLabels }) => {
       try {
+        // Guard rail: validate PR ID against session context
+        const prValidation = sessionContext?.hasContext() ? sessionContext.validatePullRequest(pullRequestId) : undefined;
+        if (prValidation && !prValidation.isConsistent) {
+          return sessionContext!.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, prValidation);
+        }
+
         const connection = await connectionProvider();
         const gitApi = await connection.getGitApi();
         const pullRequest = await gitApi.getPullRequest(repositoryId, pullRequestId, undefined, undefined, undefined, undefined, undefined, includeWorkItemRefs);
 
+        let response;
         if (includeLabels) {
           try {
             const projectId = pullRequest.repository?.project?.id;
@@ -962,25 +1000,31 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
               },
             };
 
-            return {
-              content: [{ type: "text", text: JSON.stringify(enhancedResponse, null, 2) }],
+            response = {
+              content: [{ type: "text" as const, text: JSON.stringify(enhancedResponse, null, 2) }],
             };
           } catch (error) {
             console.warn(`Error fetching PR labels: ${error instanceof Error ? error.message : "Unknown error"}`);
-            // Fall back to the original response without labels
             const enhancedResponse = {
               ...pullRequest,
               labelSummary: {},
             };
 
-            return {
-              content: [{ type: "text", text: JSON.stringify(enhancedResponse, null, 2) }],
+            response = {
+              content: [{ type: "text" as const, text: JSON.stringify(enhancedResponse, null, 2) }],
             };
           }
+        } else {
+          response = {
+            content: [{ type: "text" as const, text: JSON.stringify(pullRequest, null, 2) }],
+          };
         }
-        return {
-          content: [{ type: "text", text: JSON.stringify(pullRequest, null, 2) }],
-        };
+
+        // Apply warning if validation had a warning (warn mode)
+        if (prValidation?.warning && sessionContext) {
+          return sessionContext.wrapResponse(response, prValidation);
+        }
+        return response;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 
@@ -1472,6 +1516,12 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
       vote: z.enum(["Approved", "ApprovedWithSuggestions", "NoVote", "WaitingForAuthor", "Rejected"]).describe("The vote to cast: Approved(10), Suggestions(5), None(0), Waiting(-5), Rejected(-10)."),
     },
     async ({ repositoryId, pullRequestId, vote }) => {
+      // Guard rail: validate PR ID against session context
+      const prValidation = sessionContext?.hasContext() ? sessionContext.validatePullRequest(pullRequestId) : undefined;
+      if (prValidation && !prValidation.isConsistent) {
+        return sessionContext!.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, prValidation);
+      }
+
       const connection = await connectionProvider();
       const gitApi = await connection.getGitApi();
 
@@ -1492,14 +1542,18 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
 
       await gitApi.createPullRequestReviewer({ vote: voteMap[vote], id: userId } as any, repositoryId, pullRequestId, userId);
 
-      return {
+      const response = {
         content: [
           {
-            type: "text",
+            type: "text" as const,
             text: `Successfully cast vote '${vote}' on PR #${pullRequestId}.`,
           },
         ],
       };
+      if (prValidation?.warning && sessionContext) {
+        return sessionContext.wrapResponse(response, prValidation);
+      }
+      return response;
     }
   );
 
@@ -1517,6 +1571,12 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
     },
     async ({ repositoryId, path, project, version, versionType, recursive, recursionDepth }) => {
       try {
+        // Guard rail: validate repository against session context
+        const repoValidation = sessionContext?.hasContext() ? sessionContext.validateRepository(repositoryId) : undefined;
+        if (repoValidation && !repoValidation.isConsistent) {
+          return sessionContext!.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, repoValidation);
+        }
+
         const connection = await connectionProvider();
         const gitApi = await connection.getGitApi();
 
@@ -1571,9 +1631,13 @@ function configureRepoTools(server: McpServer, tokenProvider: () => Promise<stri
           items: formattedItems,
         };
 
-        return {
-          content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
+        const toolResponse = {
+          content: [{ type: "text" as const, text: JSON.stringify(response, null, 2) }],
         };
+        if (repoValidation?.warning && sessionContext) {
+          return sessionContext.wrapResponse(toolResponse, repoValidation);
+        }
+        return toolResponse;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 

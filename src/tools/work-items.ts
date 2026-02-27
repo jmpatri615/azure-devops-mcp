@@ -7,6 +7,7 @@ import { WorkItemExpand, WorkItemRelation } from "azure-devops-node-api/interfac
 import { QueryExpand } from "azure-devops-node-api/interfaces/WorkItemTrackingInterfaces.js";
 import { z } from "zod";
 import { batchApiVersion, markdownCommentsApiVersion, getEnumKeys, safeEnumConvert, encodeFormattedValue } from "../utils.js";
+import { SessionContext } from "../shared/session-context.js";
 
 const WORKITEM_TOOLS = {
   my_work_items: "wit_my_work_items",
@@ -62,7 +63,7 @@ function getLinkTypeFromName(name: string) {
   }
 }
 
-function configureWorkItemTools(server: McpServer, tokenProvider: () => Promise<string>, connectionProvider: () => Promise<WebApi>, userAgentProvider: () => string) {
+function configureWorkItemTools(server: McpServer, tokenProvider: () => Promise<string>, connectionProvider: () => Promise<WebApi>, userAgentProvider: () => string, sessionContext?: SessionContext) {
   server.tool(
     WORKITEM_TOOLS.list_backlogs,
     "Receive a list of backlogs for a given project and team.",
@@ -224,13 +225,23 @@ function configureWorkItemTools(server: McpServer, tokenProvider: () => Promise<
     },
     async ({ id, project, fields, asOf, expand }) => {
       try {
+        // Guard rail: validate work item ID against session context
+        const witValidation = sessionContext?.hasContext() ? sessionContext.validateWorkItem(id) : undefined;
+        if (witValidation && !witValidation.isConsistent) {
+          return sessionContext!.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, witValidation);
+        }
+
         const connection = await connectionProvider();
         const workItemApi = await connection.getWorkItemTrackingApi();
         const workItem = await workItemApi.getWorkItem(id, fields, asOf, expand as unknown as WorkItemExpand, project);
 
-        return {
-          content: [{ type: "text", text: JSON.stringify(workItem, null, 2) }],
+        const response = {
+          content: [{ type: "text" as const, text: JSON.stringify(workItem, null, 2) }],
         };
+        if (witValidation?.warning && sessionContext) {
+          return sessionContext.wrapResponse(response, witValidation);
+        }
+        return response;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 
@@ -525,6 +536,18 @@ function configureWorkItemTools(server: McpServer, tokenProvider: () => Promise<
     },
     async ({ projectId, repositoryId, pullRequestId, workItemId, pullRequestProjectId }) => {
       try {
+        // Guard rail: validate both work item and PR against session context
+        if (sessionContext?.hasContext()) {
+          const witValidation = sessionContext.validateWorkItem(workItemId);
+          if (!witValidation.isConsistent) {
+            return sessionContext.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, witValidation);
+          }
+          const prValidation = sessionContext.validatePullRequest(pullRequestId);
+          if (!prValidation.isConsistent) {
+            return sessionContext.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, prValidation);
+          }
+        }
+
         const connection = await connectionProvider();
         const workItemTrackingApi = await connection.getWorkItemTrackingApi();
 
@@ -634,6 +657,12 @@ function configureWorkItemTools(server: McpServer, tokenProvider: () => Promise<
     },
     async ({ id, updates }) => {
       try {
+        // Guard rail: validate work item ID against session context
+        const witValidation = sessionContext?.hasContext() ? sessionContext.validateWorkItem(id) : undefined;
+        if (witValidation && !witValidation.isConsistent) {
+          return sessionContext!.wrapResponse({ content: [{ type: "text" as const, text: "" }] }, witValidation);
+        }
+
         const connection = await connectionProvider();
         const workItemApi = await connection.getWorkItemTrackingApi();
 
@@ -645,9 +674,13 @@ function configureWorkItemTools(server: McpServer, tokenProvider: () => Promise<
 
         const updatedWorkItem = await workItemApi.updateWorkItem(null, apiUpdates, id);
 
-        return {
-          content: [{ type: "text", text: JSON.stringify(updatedWorkItem, null, 2) }],
+        const response = {
+          content: [{ type: "text" as const, text: JSON.stringify(updatedWorkItem, null, 2) }],
         };
+        if (witValidation?.warning && sessionContext) {
+          return sessionContext.wrapResponse(response, witValidation);
+        }
+        return response;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
         return {
